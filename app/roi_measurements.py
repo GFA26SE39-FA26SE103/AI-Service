@@ -10,8 +10,6 @@ class TrackedPerson:
     bbox: tuple[float,float,float,float]
     observed: bool
 
-_BOTTOM_EDGE_Y = 0.99
-
 def contains_footpoint(roi: list[Point],bbox: tuple[float,float,float,float]) -> bool:
     return _contains_person_anchor(roi, bbox)
 
@@ -19,16 +17,13 @@ def _contains_person_anchor(
     roi: list[Point],
     bbox: tuple[float, float, float, float],
     *,
-    use_visible_center_at_bottom: bool = False,
+    use_box_center: bool = False,
 ) -> bool:
     left, top, right, bottom = bbox
     if not all(math.isfinite(value) for value in bbox) or right <= left or bottom <= top:
         return False
     x = (left + right) / 2
-    y = bottom
-    if use_visible_center_at_bottom and bottom >= _BOTTOM_EDGE_Y and top < 1:
-        # A box at the bottom edge may end where the frame cuts off the person.
-        y = (max(0, top) + min(1, bottom)) / 2
+    y = (top + bottom) / 2 if use_box_center else bottom
     if not (0<=x<=1 and 0<=y<=1): return False
     point=Point(x=x,y=y)
     inside=False
@@ -55,7 +50,7 @@ class RoiMeasurements:
             current={t.track_id for t in tracks
                      if t.observed and isinstance(t.track_id,int) and not isinstance(t.track_id,bool)
                      and t.track_id>0 and math.isfinite(t.score) and zone.confidence<=t.score<=1
-                     and _contains_person_anchor(roi,t.bbox,use_visible_center_at_bottom=True)}
+                     and _contains_person_anchor(roi,t.bbox,use_box_center=True)}
             key=(zone.zone_id,index)
             previous=self._starts.get(key,{})
             starts={track_id:previous.get(track_id,elapsed_ms) for track_id in current}
