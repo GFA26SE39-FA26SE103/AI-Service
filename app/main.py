@@ -37,6 +37,12 @@ def _frame_tracker(request: StartSessionRequest, settings: Settings):
     return FrameTracker(request, settings.jpeg_quality, settings.max_frame_dimension)
 
 
+def _pose_model(settings: Settings):
+    from ultralytics import YOLO
+
+    return YOLO(settings.fall_pose_model_path)
+
+
 class ApiError(RuntimeError):
     def __init__(self, status_code: int, code: str, message: str) -> None:
         super().__init__(code)
@@ -68,7 +74,8 @@ def create_app(settings: Settings | None = None, session_manager: Any | None = N
         session_idle_timeout_seconds=resolved_settings.session_idle_timeout_seconds,
         max_active_camera_sessions=resolved_settings.max_active_camera_sessions,
         max_observation_gap_ms=resolved_settings.max_observation_gap_ms,
-        monitoring_tracker_factory=lambda request: MonitoringFrameTracker(request,resolved_settings.jpeg_quality,resolved_settings.max_frame_dimension),
+        monitoring_tracker_factory=lambda request: MonitoringFrameTracker(request,resolved_settings.jpeg_quality,resolved_settings.max_frame_dimension,
+            pose_factory=lambda: _pose_model(resolved_settings),pose_interval_ms=resolved_settings.fall_pose_interval_ms),
     )
     @asynccontextmanager
     async def lifespan(_app):
@@ -144,6 +151,12 @@ def create_app(settings: Settings | None = None, session_manager: Any | None = N
     async def measurements(camera_id: UUID,owner_id: UUID=Header(alias="X-AI-Monitoring-Owner"),after_session_id: UUID|None=None,
                            after_sequence: int=Query(default=0,ge=0),limit: int=Query(default=64,ge=1,le=64)):
         return await manager.measurements(camera_id,owner_id,after_session_id,after_sequence,limit)
+
+    @app.get("/monitoring/sessions/{camera_id}/falls/{episode_id}/evidence",dependencies=protected)
+    async def fall_evidence(camera_id: UUID,episode_id: UUID,owner_id: UUID=Header(alias="X-AI-Monitoring-Owner")):
+        try: jpeg=await manager.fall_evidence(camera_id,owner_id,episode_id)
+        except FrameNotReadyError: return _error_response(404,"AI_FALL_EVIDENCE_NOT_FOUND","The fall evidence is not available.")
+        return Response(content=jpeg,media_type="image/jpeg",headers={"Cache-Control":"no-store"})
 
     @app.delete("/monitoring/sessions/{camera_id}",response_model=SessionStatusResponse,dependencies=protected)
     async def stop_monitoring(camera_id: UUID,owner_id: UUID=Header(alias="X-AI-Monitoring-Owner")):

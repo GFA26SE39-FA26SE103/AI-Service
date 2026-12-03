@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     recorded_video_base_url: str | None = None
     model_path: str = "../yolo26s.pt"
     tracker: str = "bytetrack.yaml"
+    fall_pose_model_path: str = "../yolo26s-pose.pt"
+    fall_pose_interval_ms: int = Field(default=400, ge=50, le=5000)
     device: str = "cuda:0"
     half: bool = True
     confidence: float = Field(default=0.50, ge=0, le=1)

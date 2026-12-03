@@ -213,3 +213,19 @@ async def test_monitoring_replacement_invalidates_preview_generation_leases():
     assert attached.session_id==monitoring.session_id
     assert attached.session_id!=preview.session_id
     await manager.shutdown()
+
+@pytest.mark.asyncio
+async def test_switching_fall_detection_reconfigures_the_running_session_with_the_same_fingerprint():
+    from app.monitoring_schemas import FallDetectionInput
+    factories=RecordingFactories.with_sequences([(True,frame(1))]); made=[]; applied=[]
+    class Fake(MonitoringFake):
+        def reconfigure(self,request): applied.append(request.fall_detection); super().reconfigure(request)
+    def create(body): made.append(Fake(body)); return made[-1]
+    manager=SessionManager(factories.reader_factory,factories.tracker_factory,monitoring_tracker_factory=create)
+    camera=uuid4(); body=request()
+    await manager.start_monitoring(camera,body); await wait_for_frames(manager,camera)
+    await manager.start_monitoring(camera,body.model_copy(update=dict(fall_detection=FallDetectionInput())))
+    async with asyncio.timeout(3):
+        while not applied: await asyncio.sleep(.01)
+    assert applied==[FallDetectionInput()] and len(made)==1 and len(factories.readers)==1
+    await manager.stop_monitoring(camera,body.owner_id)

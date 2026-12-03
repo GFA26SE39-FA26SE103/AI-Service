@@ -82,12 +82,20 @@ class CheckoutMappingInput(BaseModel):
             raise ValueError("UTC checkout versions required")
         return self
 
+class FallDetectionInput(BaseModel):
+    """Configured detection criteria for the approved Fallen Person AI (BR-49)."""
+    model_config=ConfigDict(extra="forbid",allow_inf_nan=False)
+    sustain_seconds: Annotated[float,Field(ge=1,le=60)]=5
+    clear_seconds: Annotated[float,Field(ge=1,le=300)]=10
+    min_confidence: Annotated[float,Field(ge=0,le=1)]=0.5
+
 class StartMonitoringRequest(StartSessionRequest):
     protocol_version: Literal[1,2]=1
     owner_id: UUID=Field(repr=False)
     configuration_fingerprint: str=Field(min_length=1,max_length=128)
     zones: list[MonitoringZoneInput]=Field(default_factory=list,max_length=128)
     checkout_mappings: list[CheckoutMappingInput]=Field(default_factory=list,max_length=128)
+    fall_detection: FallDetectionInput|None=None
 
     @model_validator(mode="after")
     def unique_zones(self):
@@ -131,6 +139,20 @@ class CheckoutMeasurement(BaseModel):
             raise ValueError("Queue count exceeds checkout lane people count")
         return self
 
+class FallObservation(BaseModel):
+    """One fall episode seen in a batch: FALLEN while it lasts, CLEARED once when it ends."""
+    model_config=ConfigDict(extra="forbid")
+    zone_id: UUID
+    config_id: UUID
+    config_version: AwareDatetime
+    episode_id: UUID
+    track_id: int=Field(ge=1,strict=True)
+    state: Literal["FALLEN","CLEARED"]
+    started_elapsed_ms: int=Field(ge=0,strict=True)
+    confidence: Annotated[float,Field(ge=0,le=1)]
+    method: Literal["POSE","BOX"]
+    bbox: list[Annotated[float,Field(ge=0,le=1)]]=Field(min_length=4,max_length=4)
+
 class MeasurementBatch(BaseModel):
     model_config=ConfigDict(extra="forbid")
     protocol_version: Literal[1,2]=1
@@ -142,6 +164,7 @@ class MeasurementBatch(BaseModel):
     configuration_fingerprint: str
     zones: list[ZoneMeasurement]
     checkouts: list[CheckoutMeasurement]=Field(default_factory=list,max_length=128)
+    falls: list[FallObservation]=Field(default_factory=list,max_length=64)
 
 class MeasurementPage(BaseModel):
     protocol_version: Literal[1,2]=1

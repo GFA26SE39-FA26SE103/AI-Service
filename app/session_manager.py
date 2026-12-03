@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -64,6 +65,10 @@ class _Session:
     buffer: MeasurementBuffer | None = None
     continuity_id: UUID | None = None
     frame_condition: asyncio.Condition = field(default_factory=asyncio.Condition)
+    # Evidence JPEG per fall episode, newest last; bounded so a long session cannot grow memory.
+    fall_evidence: OrderedDict[UUID, bytes] = field(default_factory=OrderedDict)
+
+MAX_FALL_EVIDENCE = 32
 
 
 def _utc_now() -> datetime:
@@ -169,7 +174,8 @@ class SessionManager:
                         fields=("stream_url","source_type","username","password","model","tracker","device","half","classes")
                         if any(getattr(prior,f)!=getattr(request,f) for f in fields): raise SessionOwnershipError("AI_SESSION_MONITORING_OWNED")
                         existing.owner_access=asyncio.get_running_loop().time()
-                        if prior.configuration_fingerprint!=request.configuration_fingerprint:
+                        # The fall-detection switch reconfigures the session like a new configuration version.
+                        if prior.configuration_fingerprint!=request.configuration_fingerprint or prior.fall_detection!=request.fall_detection:
                             if existing.status.state == SessionState.COMPLETED:
                                 # There is no next frame to apply a queued request. A new
                                 # version at EOF invalidates old metrics but never replays.
@@ -206,6 +212,16 @@ class SessionManager:
             session.owner_access=asyncio.get_running_loop().time()
             return session.buffer.read(after_sequence,limit,session.status.state,wrong_session=after_session_id is not None and after_session_id!=session.status.session_id,error_code=session.status.error_code)
 
+    async def fall_evidence(self,camera_id: UUID,owner_id: UUID,episode_id: UUID) -> bytes:
+        async with self._lock_for(camera_id):
+            session=self._sessions.get(camera_id)
+            if not session or not session.monitoring_request: raise SessionNotRunningError("AI_PREVIEW_NOT_RUNNING")
+            if session.monitoring_request.owner_id!=owner_id: raise SessionOwnershipError("AI_SESSION_OWNER_MISMATCH")
+            evidence=session.fall_evidence.get(episode_id)
+            if evidence is None: raise FrameNotReadyError("AI_FALL_EVIDENCE_NOT_FOUND")
+            session.owner_access=asyncio.get_running_loop().time()
+            return evidence
+
     async def stop_monitoring(self,camera_id: UUID,owner_id: UUID) -> SessionStatusResponse:
         async with self._lock_for(camera_id):
             session=self._sessions.get(camera_id)
@@ -213,7 +229,7 @@ class SessionManager:
             if session.monitoring_request is None or session.monitoring_request.owner_id!=owner_id: raise SessionOwnershipError("AI_SESSION_OWNER_MISMATCH")
             await self._stop_session(session)
             session.viewer_leases.clear()
-            session.monitoring_request=None; session.pending_request=None; session.buffer=None
+            session.monitoring_request=None; session.pending_request=None; session.buffer=None; session.fall_evidence.clear()
             session.status.purpose="PREVIEW"; session.status.configuration_fingerprint=None; session.status.annotation_context=None
             return session.status.model_copy(deep=True)
 
@@ -355,6 +371,9 @@ class SessionManager:
                                 await asyncio.to_thread(tracker.reset_tracking)
                             result=await asyncio.to_thread(tracker.process,frame,source_time.elapsed_ms,session.continuity_id)
                             annotated=result.annotated_frame
+                            for episode_id,jpeg in getattr(result,"fall_evidence",{}).items():
+                                session.fall_evidence[episode_id]=jpeg
+                                while len(session.fall_evidence)>MAX_FALL_EVIDENCE: session.fall_evidence.popitem(last=False)
                             session.status.annotation_context=result.annotation_context
                         else: annotated = await asyncio.to_thread(tracker.annotate, frame)
                         encoded = await asyncio.to_thread(tracker.encode_jpeg, annotated)
@@ -364,7 +383,7 @@ class SessionManager:
                             session.buffer.append(MeasurementBatch(protocol_version=request.protocol_version,session_id=session.status.session_id,continuity_id=session.continuity_id,
                                 sequence=session.status.frame_sequence,captured_at=_utc_now(),source_elapsed_ms=source_time.elapsed_ms,
                                 configuration_fingerprint=request.configuration_fingerprint,zones=result.measurements,
-                                checkouts=result.checkouts if request.protocol_version==2 else []))
+                                checkouts=result.checkouts if request.protocol_version==2 else [],falls=getattr(result,"falls",[])))
                         self._set_state(session, SessionState.LIVE)
                         async with session.frame_condition:
                             session.frame_condition.notify_all()
@@ -408,7 +427,7 @@ class SessionManager:
             code = str(error)
             session.status.error_code = code if code in (
                 "AI_RECORDED_VIDEO_INVALID", "AI_RECORDED_VIDEO_DOWNLOAD_FAILED", "AI_SOURCE_INVALID",
-                "AI_SOURCE_TIME_INVALID", "AI_TRACKER_UNSUPPORTED", "AI_MONITORING_UNAVAILABLE",
+                "AI_SOURCE_TIME_INVALID", "AI_TRACKER_UNSUPPORTED", "AI_MONITORING_UNAVAILABLE", "AI_FALL_DETECTION_UNAVAILABLE",
             ) else "AI_PREVIEW_FAILED"
             self._set_state(session, SessionState.ERROR)
         finally:

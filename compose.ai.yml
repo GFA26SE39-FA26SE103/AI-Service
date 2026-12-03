@@ -17,6 +17,7 @@ services:
 
     environment:
       AI_MAX_ACTIVE_CAMERA_SESSIONS: ${AI_MAX_ACTIVE_CAMERA_SESSIONS:-2}
+      AI_FALL_POSE_MODEL_PATH: /models/yolo26s-pose.pt
 
     ports:
       - "127.0.0.1:8090:8090"
@@ -25,6 +26,10 @@ services:
       - type: bind
         source: ../yolo26s.pt
         target: /models/yolo26s.pt
+        read_only: true
+      - type: bind
+        source: ../yolo26s-pose.pt
+        target: /models/yolo26s-pose.pt
         read_only: true
 
     healthcheck:
