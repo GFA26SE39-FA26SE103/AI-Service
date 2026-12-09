@@ -67,8 +67,12 @@ class _Session:
     frame_condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     # Evidence JPEG per fall episode, newest last; bounded so a long session cannot grow memory.
     fall_evidence: OrderedDict[UUID, bytes] = field(default_factory=OrderedDict)
+    event_frames: OrderedDict[int, bytes] = field(default_factory=OrderedDict)
+    event_frame_bytes: int = 0
 
 MAX_FALL_EVIDENCE = 32
+MAX_EVENT_FRAMES = 128
+MAX_EVENT_FRAME_BYTES = 16 * 1024 * 1024
 
 
 def _utc_now() -> datetime:
@@ -212,6 +216,17 @@ class SessionManager:
             session.owner_access=asyncio.get_running_loop().time()
             return session.buffer.read(after_sequence,limit,session.status.state,wrong_session=after_session_id is not None and after_session_id!=session.status.session_id,error_code=session.status.error_code)
 
+    async def event_evidence(self,camera_id: UUID,owner_id: UUID,session_id: UUID,sequence: int) -> bytes:
+        async with self._lock_for(camera_id):
+            session=self._sessions.get(camera_id)
+            if not session or not session.monitoring_request: raise SessionNotRunningError("AI_PREVIEW_NOT_RUNNING")
+            if session.monitoring_request.owner_id!=owner_id: raise SessionOwnershipError("AI_SESSION_OWNER_MISMATCH")
+            # Never substitute the latest picture or a frame from a restarted session.
+            evidence=session.event_frames.get(sequence) if session.status.session_id==session_id else None
+            if evidence is None: raise FrameNotReadyError("AI_EVENT_EVIDENCE_NOT_FOUND")
+            session.owner_access=asyncio.get_running_loop().time()
+            return evidence
+
     async def fall_evidence(self,camera_id: UUID,owner_id: UUID,episode_id: UUID) -> bytes:
         async with self._lock_for(camera_id):
             session=self._sessions.get(camera_id)
@@ -230,6 +245,7 @@ class SessionManager:
             await self._stop_session(session)
             session.viewer_leases.clear()
             session.monitoring_request=None; session.pending_request=None; session.buffer=None; session.fall_evidence.clear()
+            session.event_frames.clear(); session.event_frame_bytes=0
             session.status.purpose="PREVIEW"; session.status.configuration_fingerprint=None; session.status.annotation_context=None
             return session.status.model_copy(deep=True)
 
@@ -380,6 +396,11 @@ class SessionManager:
                         session.latest_jpeg = encoded
                         session.status.frame_sequence += 1
                         if session.monitoring_request:
+                            session.event_frames[session.status.frame_sequence]=encoded
+                            session.event_frame_bytes+=len(encoded)
+                            while len(session.event_frames)>MAX_EVENT_FRAMES or session.event_frame_bytes>MAX_EVENT_FRAME_BYTES:
+                                _,expired=session.event_frames.popitem(last=False)
+                                session.event_frame_bytes-=len(expired)
                             session.buffer.append(MeasurementBatch(protocol_version=request.protocol_version,session_id=session.status.session_id,continuity_id=session.continuity_id,
                                 sequence=session.status.frame_sequence,captured_at=_utc_now(),source_elapsed_ms=source_time.elapsed_ms,
                                 configuration_fingerprint=request.configuration_fingerprint,zones=result.measurements,

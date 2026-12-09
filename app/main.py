@@ -152,6 +152,12 @@ def create_app(settings: Settings | None = None, session_manager: Any | None = N
                            after_sequence: int=Query(default=0,ge=0),limit: int=Query(default=64,ge=1,le=64)):
         return await manager.measurements(camera_id,owner_id,after_session_id,after_sequence,limit)
 
+    @app.get("/monitoring/sessions/{camera_id}/events/evidence",dependencies=protected)
+    async def event_evidence(camera_id: UUID,session_id: UUID,sequence: int=Query(ge=1),owner_id: UUID=Header(alias="X-AI-Monitoring-Owner")):
+        try: jpeg=await manager.event_evidence(camera_id,owner_id,session_id,sequence)
+        except FrameNotReadyError: return _error_response(404,"AI_EVENT_EVIDENCE_NOT_FOUND","The event evidence frame is no longer available.")
+        return Response(content=jpeg,media_type="image/jpeg",headers={"Cache-Control":"no-store"})
+
     @app.get("/monitoring/sessions/{camera_id}/falls/{episode_id}/evidence",dependencies=protected)
     async def fall_evidence(camera_id: UUID,episode_id: UUID,owner_id: UUID=Header(alias="X-AI-Monitoring-Owner")):
         try: jpeg=await manager.fall_evidence(camera_id,owner_id,episode_id)
