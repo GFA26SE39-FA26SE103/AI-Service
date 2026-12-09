@@ -17,7 +17,7 @@ class FrameHealthAnalyzer:
     def __init__(
         self,
         *,
-        blur_variance_threshold: float = 50.0,
+        blur_variance_threshold: float = 20.0,
         blocked_stddev_threshold: float = 4.0,
         blocked_edge_ratio_threshold: float = 0.001,
         max_dimension: int = 640,
